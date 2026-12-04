@@ -3553,7 +3553,7 @@ function syncPieceEvents(events, pieces, day, runs = []) {
   for (const p of pieces) {
     const ev = byPiece.get(p.uid);
     // readyBy and visitsPerDay ride along (they are derived, never saved with the piece) so the queue can plan toward the ready-by date.
-    p.event = ev ? { name: ev.name, date: nextDate(ev, today), readyBy: readyBy(ev), visitsPerDay: budget } : null;
+    p.event = ev ? { name: ev.name, date: nextDate(ev, today), readyBy: readyBy(ev), visitsPerDay: budget, target: ev.target } : null;
     if (ev) { const slips = runMod.slipsFor(runs, ev.uid, p.uid); if (slips.length) p.event.slips = slips; }   // places that slipped in run-throughs, for the queue
   }
 }
@@ -3618,8 +3618,10 @@ __mods["./sip-plan"] = function (module, exports, require) {
 //               (FSRS-6 with the default weights: 95% retention gives an interval about 0.4 of the one for 90%), so a
 //               visit sooner than that mostly repeats what is still fresh. The interval comes from FSRS itself
 //               (nextIntervalDays at 95% desired retention), not from a fixed fraction.
-//               A section that is due AFTER the cap is being pulled forward anyway: its visit is early whatever day it
-//               gets, so its window opens the day after its last review and the visits are free to spread.
+//               A section that is due AFTER the cap is planned only if it NEEDS a visit (needsVisit: not yet green, or its
+//               predicted recall on the judging day is below the target, 0.9). Then its visit is early whatever day it
+//               gets, so its window opens the day after its last review. A mastered section that will still hold waits
+//               for its own due date, and is neither planned nor counted as work.
 // Visits are placed as late as their window allows (the most stability per visit) and moved earlier, inside the window,
 // only when a day is full (the player's visits-a-day figure).
 //
@@ -3639,7 +3641,10 @@ const DEFAULT_VISITS_PER_DAY = 10;
 // its search and its splits, and splits into roughly one finest section per 15 measures (looked at in a real backup: pieces
 // of 58 to 172 measures had 7 to 13 finest sections each). First guesses: the recorded steps will replace them.
 const VISITS_TO_GREEN = { green: 1, amber: 2, orange: 3, red: 4 };
-const UNTRIED_PART_VISITS = 3, SIGHT_READ_VISITS = 1;
+// An untried part: in a real backup 28 of the 36 new child sections that reached green did so on their first review (1.25 reviews
+// on average), so two visits is the working figure.
+const UNTRIED_PART_VISITS = 2, SIGHT_READ_VISITS = 1;
+const READY_RECALL = 0.9;                                       // the recall wanted on the day memory is judged (the event's own target when it has one)
 const MEASURES_PER_PART = 15;
 const untriedPieceVisits = measures => 4 + UNTRIED_PART_VISITS * Math.max(1, Math.round(measures / MEASURES_PER_PART));
 
@@ -3651,6 +3656,22 @@ const between = (a, b) => Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(
 function capFor(event, day) {
   const d = String(day).slice(0, 10);
   return event.readyBy && d < event.readyBy ? add(event.readyBy, -1) : add(event.date, -1);
+}
+
+// The day memory is judged on: the ready-by date while it is still ahead, afterward the next performance.
+function judgeDay(event, day) {
+  const d = String(day).slice(0, 10);
+  return event.readyBy && d < event.readyBy ? event.readyBy : (event.date >= d ? event.date : d);
+}
+
+// Does a reviewed section need a visit before the cap? Yes when it is due by then, when it is a finest section not yet at
+// +4 (its tempo, not its memory, is what is missing), or when its predicted recall on the judging day would be under the
+// target. A section whose memory will hold needs nothing: visiting it only repeats what is fresh, and pushes real work out.
+function needsVisit(node, cap, judge, target = READY_RECALL) {
+  if (iso(node.fsrs.due) <= cap) return true;
+  if (node.children.length === 0 && evMod.tierOfStep(node.step) !== "green") return true;
+  const elapsed = Math.max(0, between(iso(node.fsrs.lastReview), judge));
+  return core.retrievability(elapsed, node.fsrs.stability) < target;
 }
 
 // { earliest, latest } as YYYY-MM-DD for a reviewed section.
@@ -3695,9 +3716,10 @@ function planDays(pieces, event, day) {
   const today = String(day).slice(0, 10);
   const items = [];
   for (const piece of pieces) {
-    const cap = capFor(piece.event || event, today);
+    const ev = piece.event || event, cap = capFor(ev, today), judge = judgeDay(ev, today);
     for (const n of core.flattenTree(piece.root)) {
       if (n.fsrs === null || n.interrupted) continue;
+      if (!needsVisit(n, cap, judge, ev.target)) continue;                // it holds: its own due date decides
       items.push({ id: n.id, ...windowOf(n, cap) });
     }
   }
@@ -3726,6 +3748,7 @@ function workload(event, pieces, day, opts = {}) {
   const capacity = opts.capacity || event.visitsPerDay || DEFAULT_VISITS_PER_DAY;
   const others = opts.others || [];
   const uids = [...new Set([...event.setList, ...others.flatMap(o => o.setList)])];
+  const judge = judgeDay({ readyBy: by, date: evMod.nextDate(event, today) || event.date }, today), target = event.target || READY_RECALL;
   const daysLeft = cap >= today ? between(today, cap) + 1 : 0;
   let learning = 0, maintenance = 0, untried = 0;
   const logDays = new Set(); let logVisits = 0;
@@ -3736,10 +3759,10 @@ function workload(event, pieces, day, opts = {}) {
     if (piece.sightReads && piece.root.fsrs === null && piece.root.children.length === 0) { learning += SIGHT_READ_VISITS; untried += SIGHT_READ_VISITS; continue; }
     for (const n of core.flattenTree(piece.root)) {
       for (const e of n.reviewLog) { const d = iso(e.reviewDate); if (d >= since && d <= today) { logDays.add(d); logVisits++; } }
-      if (n.children.length > 0) { if (n.fsrs !== null) maintenance += 1; continue; }              // a split section is reviewed on its own schedule too
+      if (n.children.length > 0) { if (n.fsrs !== null && needsVisit(n, cap, judge, target)) maintenance += 1; continue; }   // a split section is reviewed on its own schedule too
       if (n.fsrs === null) { const v = n.parentId === null ? untriedPieceVisits(n.end - n.start + 1) : UNTRIED_PART_VISITS; learning += v; untried += v; continue; }
       const tier = evMod.tierOfStep(n.step), v = VISITS_TO_GREEN[tier];
-      if (tier === "green") maintenance += v; else learning += v;
+      if (tier === "green") { if (needsVisit(n, cap, judge, target)) maintenance += v; } else learning += v;
     }
   }
   const total = learning + maintenance;
@@ -3757,7 +3780,7 @@ function workload(event, pieces, day, opts = {}) {
   };
 }
 
-module.exports = { WORTH_TAKING_AT, DEFAULT_VISITS_PER_DAY, VISITS_TO_GREEN, untriedPieceVisits, UNTRIED_PART_VISITS, SIGHT_READ_VISITS, competing, capFor, windowOf, schedule, planDays, workload, flagged };
+module.exports = { WORTH_TAKING_AT, DEFAULT_VISITS_PER_DAY, VISITS_TO_GREEN, untriedPieceVisits, UNTRIED_PART_VISITS, SIGHT_READ_VISITS, competing, capFor, judgeDay, needsVisit, READY_RECALL, windowOf, schedule, planDays, workload, flagged };
 
 };
 __mods["./sip-run"] = function (module, exports, require) {
@@ -5155,9 +5178,10 @@ function overtimeBanner() {
   return `<div class="banner red"><span class="grow">Time's up. Keep going?</span><button class="btn small" data-act="extend">Extend 5 min</button><button class="btn small primary" data-act="end">Finish</button></div>`;
 }
 /* ---------- first-run guide and "What's new" ---------- */
-const APP_VERSION = "sip-app-38";
+const APP_VERSION = "sip-app-39";
 // Newest first. Plain words for players, not engineers. Add an entry with each release that changes what they see.
 const CHANGELOG = [
+  { v: "sip-app-39", items: ["The Time card no longer counts mastered sections as work: a section is planned and counted only if it is due before the deadline, not yet green, or likely to be forgotten by then. A part you have never tried is now estimated at 2 visits instead of 3.", "Tomorrow\u2019s queue no longer re-reviews sections that will still hold on the performance date."] },
   { v: "sip-app-38", items: ["A part that inherited its whole result now says so in plain words at the top of its grade screen: nothing to play, how far it held, and that the grade you choose sets when it comes back."] },
   { v: "sip-app-37", items: ["Repeats and endings. Edit a piece to say where it repeats (repeat 1-8, repeat 1-8 x3, or repeat 1-8 endings 9-10, 11-12) and the screen shows the order the bars are played. Each written bar still has one position; give a second ending the next free numbers and put the number printed on the page in brackets. Tempo lines can carry pass 2 for a change that applies only the second time through. The estimated time of the whole piece, the click plan and the TonalEnergy export (command line) all follow the order you actually play."] },
   { v: "sip-app-36", items: ["Several performances at once. All of them now share one daily budget of visits (the figure you saved last), and the Time card says when an earlier performance is using up the days. A performance can also be a series: add more dates (a tour) and the plan is ready by the first, then keeps the program fresh until the last, with whole-program run-throughs between dates. On a piece, Edit lets you mark that you can sight-read it reliably, so the plan counts one visit for it instead of a full learning estimate; a poor first visit takes the mark off."] },
@@ -5621,7 +5645,7 @@ function addPiece(label, start, end, tempo, inst) {
 /* ---------- data ---------- */
 const FEEDBACK_TO = "sip.feedback.3.14@gmail.com";
 function feedbackHref() {
-  const body = "What happened, or what would help?\n\n\n\nWhat I expected:\n\n\n\n-----\nSent from SIP sip-app-38\nDevice: " + navigator.userAgent + "\n(No practice data is included.)";
+  const body = "What happened, or what would help?\n\n\n\nWhat I expected:\n\n\n\n-----\nSent from SIP sip-app-39\nDevice: " + navigator.userAgent + "\n(No practice data is included.)";
   return "mailto:" + FEEDBACK_TO + "?subject=" + encodeURIComponent("SIP feedback") + "&body=" + encodeURIComponent(body);
 }
 function viewData() {
@@ -5633,7 +5657,7 @@ function viewData() {
     <button class="btn small" data-act="met-quiet" aria-pressed="${MET.cfg.quiet}">${MET.cfg.quiet ? "Only accented beats sound" : "Every beat sounds"}</button>
     <button class="btn small" data-act="met-drop" aria-label="Drop beats at random: ${["off", "some", "often"][MET.cfg.drop]}. Tap to change.">Drop beats: ${["off", "some", "often"][MET.cfg.drop]}</button></div>
     <p class="small muted" style="margin:0">Once the tempo is settled and it is time to grade, the click stops on its own. Tap to change that on this device. With an accent pattern chosen on the work screen, "Only accented beats sound" silences the beats between accents, and "Drop beats" leaves out a beat now and then (never two in a row) so you have to keep the pulse yourself.</p></section>
-  <section class="card"><h2>App version</h2><p class="muted" style="margin:0">This copy is <b class="num">sip-app-38</b>. If you have just updated and it shows an older one, close the app completely and open it again.</p><div class="row"><button class="btn small" data-act="update-check">Check for update</button><span class="small muted" id="updatemsg"></span></div></section>
+  <section class="card"><h2>App version</h2><p class="muted" style="margin:0">This copy is <b class="num">sip-app-39</b>. If you have just updated and it shows an older one, close the app completely and open it again.</p><div class="row"><button class="btn small" data-act="update-check">Check for update</button><span class="small muted" id="updatemsg"></span></div></section>
   <section class="card"><h2>Saved on this device</h2>
     <p class="muted" style="margin:0">${S.durable ? "Your pieces, history and any running session are stored in this browser, on this device only. Other devices do not see them." : "This browser would not allow saving, so nothing here will be kept. Open the app in a normal window, or use a backup file."}</p>
     ${S.saveError ? `<div class="banner red"><span class="grow">Last save failed: ${esc(S.saveError)}</span></div>` : ""}
