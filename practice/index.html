@@ -5178,9 +5178,10 @@ function overtimeBanner() {
   return `<div class="banner red"><span class="grow">Time's up. Keep going?</span><button class="btn small" data-act="extend">Extend 5 min</button><button class="btn small primary" data-act="end">Finish</button></div>`;
 }
 /* ---------- first-run guide and "What's new" ---------- */
-const APP_VERSION = "sip-app-40";
+const APP_VERSION = "sip-app-41";
 // Newest first. Plain words for players, not engineers. Add an entry with each release that changes what they see.
 const CHANGELOG = [
+  { v: "sip-app-41", items: ["Pieces tab: each piece can be folded to its title, a one-line summary and the readiness bar. Tap \"Sections\" to open its tree; \"Expand all\" and \"Collapse all\" are at the top. Pieces start folded, and what you open is remembered on this device.", "A performance that is over now says so on its Time card instead of showing a plan."] },
   { v: "sip-app-40", items: ["Fixed: opening Readiness on a performance that is already over no longer fails."] },
   { v: "sip-app-39", items: ["The Time card no longer counts mastered sections as work: a section is planned and counted only if it is due before the deadline, not yet green, or likely to be forgotten by then. A part you have never tried is now estimated at 2 visits instead of 3.", "Tomorrow\u2019s queue no longer re-reviews sections that will still hold on the performance date."] },
   { v: "sip-app-38", items: ["A part that inherited its whole result now says so in plain words at the top of its grade screen: nothing to play, how far it held, and that the grade you choose sets when it comes back."] },
@@ -5496,6 +5497,7 @@ function saveRun(sh) {
 const WORKLOAD_TAG = { ok: "On track", tight: "Tight", behind: "Behind", done: "Done" };
 function workloadCard(e) {
   const evs = S.settings.events || [], today = dayStr(), others = planMod.competing(evs, e, today);
+  if (evMod.nextDate(e, today) === null) return `<section class="card" data-workload="over"><div class="row"><h2 class="grow">Time</h2><span class="tag">Over</span></div><div class="small">This performance is over, so there is no plan to measure.</div></section>`;
   const w = planMod.workload(e, S.pieces, today, { capacity: evMod.sharedBudget(evs, today), others }), n = x => Math.round(x);
   if (w.status === "done") return `<section class="card" data-workload="done"><div class="row"><h2 class="grow">Time</h2><span class="tag t-green">Done</span></div><div class="small">Nothing is left to work on before ${esc(w.cap)}.</div></section>`;
   const days = w.daysLeft <= 0 ? "No days are left before the cap" : `${w.daysLeft} day${w.daysLeft === 1 ? "" : "s"} to work in, through ${esc(w.cap)}`;
@@ -5606,6 +5608,17 @@ function loadWish(i) {
   const p = pc.admitWish(S.wishlist, i, S.pieces);
   S.pieces.push(p); joinLiveSession(p); persist(); render(); toast(`Loaded ${p.label}.`);
 }
+/* Which pieces show their whole tree on the Pieces tab: remembered on this device only. A piece not listed is folded. */
+const openGet = () => { try { const v = JSON.parse(localStorage.getItem("sip-open") || "[]"); return Array.isArray(v) ? v : []; } catch (e) { return []; } };
+const openSet = list => { try { localStorage.setItem("sip-open", JSON.stringify(list)); } catch (e) { /* per-device convenience only */ } };
+const isOpen = p => openGet().includes(p.uid);
+function pieceSummary(p) {
+  const leaves = core.flattenTree(p.root).filter(n => n.children.length === 0), counts = { green: 0, amber: 0, orange: 0, red: 0, untried: 0 };
+  let measures = 0, due = 0, fresh = 0;
+  for (const n of leaves) { const len = n.end - n.start + 1; measures += len; counts[n.fsrs === null ? "untried" : evMod.tierOfStep(n.step)] += len; if (n.fsrs === null) fresh++; else if (core.dateOnly(n.fsrs.due) <= dayDate()) due++; }
+  const bits = [`${leaves.length} section${leaves.length === 1 ? "" : "s"}`]; if (due) bits.push(`${due} due`); if (fresh) bits.push(`${fresh} new`);
+  return `<div class="small muted" data-summary>${bits.join(" · ")}</div>${tierBar(counts, measures, `${p.label} by measures: ${TIER_ORDER.map(t => evMod.TIER_LABEL[t] + " " + counts[t]).join(", ")}`)}`;
+}
 function viewPieces() {
   const f = S.form;
   let h = intakeCard() + eventsCard() + `<section class="card"><h2>Add a piece</h2>
@@ -5616,15 +5629,17 @@ function viewPieces() {
     <div><div class="eyebrow" style="margin-bottom:8px">Instruments <span class="muted" style="text-transform:none;letter-spacing:0">(optional)</span></div>${instChips(S.form.inst, "form")}${instAdder("form")}</div>
     ${S.formError ? `<div class="banner red"><span class="grow">${esc(S.formError)}</span></div>` : ""}
     <div class="row"><button class="btn primary grow" data-act="addpiece">Add piece</button><button class="btn grow" data-act="wish-add">Add to waiting list</button>${S.pieces.length === 0 ? `<button class="btn ghost" data-act="example">Try an example</button>` : ""}</div></section>`;
+  if (S.pieces.length > 1) { const all = S.pieces.every(isOpen); h += `<div class="row"><button class="btn small ghost" data-act="fold-all" data-open="${all ? "0" : "1"}">${all ? "Collapse all" : "Expand all"}</button><span class="small muted">${S.pieces.length} pieces</span></div>`; }
   S.pieces.forEach((p, pi) => {
-    const nodes = []; const walk = (n, d) => { nodes.push([n, d]); n.children.forEach(c => walk(c, d + 1)); }; walk(p.root, 0);
+    const open = isOpen(p), nodes = []; const walk = (n, d) => { nodes.push([n, d]); n.children.forEach(c => walk(c, d + 1)); }; walk(p.root, 0);
     h += `<section class="card"><div class="row"><div class="grow"><h2>${esc(p.label)}</h2><div class="small muted num">${rng(p.root)}${p.goalTempo ? " · ♩ " + p.goalTempo : ""}</div>${p.form ? `<div class="small muted" data-played>Played as: ${esc(pc.playingOrder(p).text)}</div>` : ""}<div class="small" style="margin-top:4px">${p.instruments.length ? p.instruments.map(x => `<span class="tag new">${esc(x)}</span>`).join(" ") : `<span class="muted">No instrument set</span>`}</div></div></div>
-      <div class="row" style="flex-wrap:wrap"><button class="btn small primary" data-act="practice-piece" data-pi="${pi}">Practice</button><button class="btn small ghost" data-act="piece-edit" data-pi="${pi}">Edit</button><button class="btn small ghost" data-act="inst-edit" data-pi="${pi}" data-id="${p.root.id}">Instruments</button><button class="btn small danger" data-act="removepiece" data-i="${pi}">Remove</button></div>
-      <div class="list tree">${nodes.map(([n, d]) => {
+      ${open ? "" : pieceSummary(p)}
+      <div class="row" style="flex-wrap:wrap"><button class="btn small ghost" data-act="piece-fold" data-uid="${esc(p.uid)}" aria-expanded="${open}" aria-label="${open ? "Collapse" : "Expand"} ${esc(p.label)}">${open ? "▾ Hide sections" : "▸ Sections"}</button><button class="btn small primary" data-act="practice-piece" data-pi="${pi}">Practice</button><button class="btn small ghost" data-act="piece-edit" data-pi="${pi}">Edit</button><button class="btn small ghost" data-act="inst-edit" data-pi="${pi}" data-id="${p.root.id}">Instruments</button><button class="btn small danger" data-act="removepiece" data-i="${pi}">Remove</button></div>
+      ${open ? `<div class="list tree">${nodes.map(([n, d]) => {
         const t = tempoFor(p, n, n.step);
         const st = n.fsrs ? (core.dateOnly(n.fsrs.due) <= dayDate() ? `<span class="tag due">due</span>` : `<span class="tag ok">${fmtDate(core.dateOnly(n.fsrs.due))}</span>`) : `<span class="tag new">new</span>`;
         return `<div class="item" style="--depth:${d}"><div class="body"><div class="t">${esc(roleOf(p, n))}</div><div class="s"><span class="num">${rng(n)}</span>${st}${n.instruments ? n.instruments.map(x => `<span class="tag new">${esc(x)}</span>`).join("") : ""}${n.fsrs ? `<span class="num">${fmtPct(n.step)}${t ? " · ♩ " + Math.round(t.first) : ""}</span>` : ""}</div>${n.hotspotNote ? `<div class="s">why: ${esc(n.hotspotNote)}</div>` : ""}</div>${d > 0 ? `<button class="btn small ghost" data-act="inst-edit" data-pi="${pi}" data-id="${n.id}">Tag</button>` : ""}${active() ? `<button class="btn small ghost" data-act="pick" data-id="${n.id}">Practice</button>` : ""}</div>`;
-      }).join("")}</div></section>`;
+      }).join("")}</div>` : ""}</section>`;
   });
   return h;
 }
@@ -5646,7 +5661,7 @@ function addPiece(label, start, end, tempo, inst) {
 /* ---------- data ---------- */
 const FEEDBACK_TO = "sip.feedback.3.14@gmail.com";
 function feedbackHref() {
-  const body = "What happened, or what would help?\n\n\n\nWhat I expected:\n\n\n\n-----\nSent from SIP sip-app-40\nDevice: " + navigator.userAgent + "\n(No practice data is included.)";
+  const body = "What happened, or what would help?\n\n\n\nWhat I expected:\n\n\n\n-----\nSent from SIP sip-app-41\nDevice: " + navigator.userAgent + "\n(No practice data is included.)";
   return "mailto:" + FEEDBACK_TO + "?subject=" + encodeURIComponent("SIP feedback") + "&body=" + encodeURIComponent(body);
 }
 function viewData() {
@@ -5658,7 +5673,7 @@ function viewData() {
     <button class="btn small" data-act="met-quiet" aria-pressed="${MET.cfg.quiet}">${MET.cfg.quiet ? "Only accented beats sound" : "Every beat sounds"}</button>
     <button class="btn small" data-act="met-drop" aria-label="Drop beats at random: ${["off", "some", "often"][MET.cfg.drop]}. Tap to change.">Drop beats: ${["off", "some", "often"][MET.cfg.drop]}</button></div>
     <p class="small muted" style="margin:0">Once the tempo is settled and it is time to grade, the click stops on its own. Tap to change that on this device. With an accent pattern chosen on the work screen, "Only accented beats sound" silences the beats between accents, and "Drop beats" leaves out a beat now and then (never two in a row) so you have to keep the pulse yourself.</p></section>
-  <section class="card"><h2>App version</h2><p class="muted" style="margin:0">This copy is <b class="num">sip-app-40</b>. If you have just updated and it shows an older one, close the app completely and open it again.</p><div class="row"><button class="btn small" data-act="update-check">Check for update</button><span class="small muted" id="updatemsg"></span></div></section>
+  <section class="card"><h2>App version</h2><p class="muted" style="margin:0">This copy is <b class="num">sip-app-41</b>. If you have just updated and it shows an older one, close the app completely and open it again.</p><div class="row"><button class="btn small" data-act="update-check">Check for update</button><span class="small muted" id="updatemsg"></span></div></section>
   <section class="card"><h2>Saved on this device</h2>
     <p class="muted" style="margin:0">${S.durable ? "Your pieces, history and any running session are stored in this browser, on this device only. Other devices do not see them." : "This browser would not allow saving, so nothing here will be kept. Open the app in a normal window, or use a backup file."}</p>
     ${S.saveError ? `<div class="banner red"><span class="grow">Last save failed: ${esc(S.saveError)}</span></div>` : ""}
@@ -5954,6 +5969,8 @@ function onAct(act, el) {
       S.sheet = { kind: "note", text: node.hotspotNote || "", sub: `${roleOf(piece, node)}, ${rng(node)}${!node.hotspotNote && inherited ? ". Inherited: " + inherited : ""}` };
       render(); break;
     }
+    case "piece-fold": { const u = el.dataset.uid, cur = openGet(); openSet(cur.includes(u) ? cur.filter(x => x !== u) : cur.concat(u)); render(); break; }
+    case "fold-all": openSet(el.dataset.open === "1" ? S.pieces.map(p => p.uid) : []); render(); break;
     case "piece-edit": {
       if (live()) { toast("Finish the session before editing a piece."); break; }
       const pi = Number(el.dataset.pi), p = S.pieces[pi];
