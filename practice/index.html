@@ -3729,7 +3729,7 @@ function planDays(pieces, event, day) {
 
 // The other events whose plan competes with this one for the same days: those still to come whose cap is no later.
 function competing(events, event, day) {
-  const today = String(day).slice(0, 10), capOf = e => capFor({ readyBy: evMod.readyBy(e), date: evMod.nextDate(e, today) }, today), mine = capOf(event);
+  const today = String(day).slice(0, 10), capOf = e => capFor({ readyBy: evMod.readyBy(e), date: evMod.nextDate(e, today) || evMod.lastDate(e) }, today), mine = capOf(event);
   return events.filter(o => o.uid !== event.uid && evMod.nextDate(o, today) !== null && capOf(o) <= mine);
 }
 
@@ -5178,9 +5178,10 @@ function overtimeBanner() {
   return `<div class="banner red"><span class="grow">Time's up. Keep going?</span><button class="btn small" data-act="extend">Extend 5 min</button><button class="btn small primary" data-act="end">Finish</button></div>`;
 }
 /* ---------- first-run guide and "What's new" ---------- */
-const APP_VERSION = "sip-app-39";
+const APP_VERSION = "sip-app-40";
 // Newest first. Plain words for players, not engineers. Add an entry with each release that changes what they see.
 const CHANGELOG = [
+  { v: "sip-app-40", items: ["Fixed: opening Readiness on a performance that is already over no longer fails."] },
   { v: "sip-app-39", items: ["The Time card no longer counts mastered sections as work: a section is planned and counted only if it is due before the deadline, not yet green, or likely to be forgotten by then. A part you have never tried is now estimated at 2 visits instead of 3.", "Tomorrow\u2019s queue no longer re-reviews sections that will still hold on the performance date."] },
   { v: "sip-app-38", items: ["A part that inherited its whole result now says so in plain words at the top of its grade screen: nothing to play, how far it held, and that the grade you choose sets when it comes back."] },
   { v: "sip-app-37", items: ["Repeats and endings. Edit a piece to say where it repeats (repeat 1-8, repeat 1-8 x3, or repeat 1-8 endings 9-10, 11-12) and the screen shows the order the bars are played. Each written bar still has one position; give a second ending the next free numbers and put the number printed on the page in brackets. Tempo lines can carry pass 2 for a change that applies only the second time through. The estimated time of the whole piece, the click plan and the TonalEnergy export (command line) all follow the order you actually play."] },
@@ -5645,7 +5646,7 @@ function addPiece(label, start, end, tempo, inst) {
 /* ---------- data ---------- */
 const FEEDBACK_TO = "sip.feedback.3.14@gmail.com";
 function feedbackHref() {
-  const body = "What happened, or what would help?\n\n\n\nWhat I expected:\n\n\n\n-----\nSent from SIP sip-app-39\nDevice: " + navigator.userAgent + "\n(No practice data is included.)";
+  const body = "What happened, or what would help?\n\n\n\nWhat I expected:\n\n\n\n-----\nSent from SIP sip-app-40\nDevice: " + navigator.userAgent + "\n(No practice data is included.)";
   return "mailto:" + FEEDBACK_TO + "?subject=" + encodeURIComponent("SIP feedback") + "&body=" + encodeURIComponent(body);
 }
 function viewData() {
@@ -5657,7 +5658,7 @@ function viewData() {
     <button class="btn small" data-act="met-quiet" aria-pressed="${MET.cfg.quiet}">${MET.cfg.quiet ? "Only accented beats sound" : "Every beat sounds"}</button>
     <button class="btn small" data-act="met-drop" aria-label="Drop beats at random: ${["off", "some", "often"][MET.cfg.drop]}. Tap to change.">Drop beats: ${["off", "some", "often"][MET.cfg.drop]}</button></div>
     <p class="small muted" style="margin:0">Once the tempo is settled and it is time to grade, the click stops on its own. Tap to change that on this device. With an accent pattern chosen on the work screen, "Only accented beats sound" silences the beats between accents, and "Drop beats" leaves out a beat now and then (never two in a row) so you have to keep the pulse yourself.</p></section>
-  <section class="card"><h2>App version</h2><p class="muted" style="margin:0">This copy is <b class="num">sip-app-39</b>. If you have just updated and it shows an older one, close the app completely and open it again.</p><div class="row"><button class="btn small" data-act="update-check">Check for update</button><span class="small muted" id="updatemsg"></span></div></section>
+  <section class="card"><h2>App version</h2><p class="muted" style="margin:0">This copy is <b class="num">sip-app-40</b>. If you have just updated and it shows an older one, close the app completely and open it again.</p><div class="row"><button class="btn small" data-act="update-check">Check for update</button><span class="small muted" id="updatemsg"></span></div></section>
   <section class="card"><h2>Saved on this device</h2>
     <p class="muted" style="margin:0">${S.durable ? "Your pieces, history and any running session are stored in this browser, on this device only. Other devices do not see them." : "This browser would not allow saving, so nothing here will be kept. Open the app in a normal window, or use a backup file."}</p>
     ${S.saveError ? `<div class="banner red"><span class="grow">Last save failed: ${esc(S.saveError)}</span></div>` : ""}
